@@ -57,6 +57,48 @@ jobs:
           sed -i 's/-O2/-O3/g' Android.mk
           grep -n -- '-O3' Android.mk
 
+      - name: Add API 16 libc shims (stpcpy, posix_fadvise, posix_fallocate)
+        working-directory: libretro/jni
+        run: |
+          # These three libc symbols only exist from android-21; the NDK r23c
+          # android-16 libc.so lacks them, so linking fails without shims.
+          cat > compat_api16.c <<'EOF'
+          #include <errno.h>
+          #include <string.h>
+          #include <sys/types.h>
+          #include <sys/stat.h>
+          #include <unistd.h>
+
+          __attribute__((weak)) char *stpcpy(char *dst, const char *src)
+          {
+             size_t n = strlen(src);
+             memcpy(dst, src, n + 1);
+             return dst + n;
+          }
+
+          /* Advisory only: safe to ignore. */
+          __attribute__((weak)) int posix_fadvise(int fd, off_t offset, off_t len, int advice)
+          {
+             (void)fd; (void)offset; (void)len; (void)advice;
+             return 0;
+          }
+
+          /* Grow the file if needed (sparse); good enough for libretro VFS copy. */
+          __attribute__((weak)) int posix_fallocate(int fd, off_t offset, off_t len)
+          {
+             struct stat st;
+             if (len <= 0 || offset < 0)
+                return EINVAL;
+             if (fstat(fd, &st) != 0)
+                return errno;
+             if (st.st_size < offset + len && ftruncate(fd, offset + len) != 0)
+                return errno;
+             return 0;
+          }
+          EOF
+          sed -i 's|^LOCAL_SRC_FILES = \$(SOURCES_CXX).*|&\nLOCAL_SRC_FILES += compat_api16.c|' Android.mk
+          grep -n "compat_api16" Android.mk
+
       - name: Build core with ndk-build
         working-directory: libretro/jni
         env:
