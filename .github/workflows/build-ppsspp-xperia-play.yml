@@ -1,0 +1,88 @@
+name: Build PPSSPP libretro core (Xperia Play, Android 4.0.4)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+env:
+  NDK_VERSION: r23c
+  # r23c's minimum supported platform is android-16 (API 15 / 4.0.3-4.0.4 is
+  # below it). This is the lowest the NDK will let you target.
+  ANDROID_PLATFORM: android-16
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Setup NDK r23c
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          link-to-sdk: false
+
+      - name: Write Xperia Play Application.mk
+        working-directory: libretro/jni
+        run: |
+          # Xperia Play = Snapdragon S2 (Scorpion, ARMv7-A, NEON, VFPv3, GLES 2.0 only)
+          cat > Application.mk <<EOF
+          APP_ABI := armeabi-v7a
+          APP_PLATFORM := ${ANDROID_PLATFORM}
+          APP_STL := c++_static
+          APP_ARM_MODE := arm
+          APP_ARM_NEON := true
+          APP_OPTIM := release
+          APP_CFLAGS += -O3 -DNDEBUG -marm -march=armv7-a -mtune=cortex-a8 \
+            -mfpu=neon -mfloat-abi=softfp \
+            -fomit-frame-pointer -fno-stack-protector -fno-math-errno \
+            -fvectorize -fslp-vectorize \
+            -ffunction-sections -fdata-sections -flto=thin
+          APP_LDFLAGS += -flto=thin -Wl,--gc-sections -Wl,--icf=all -Wl,-O2 -Wl,--as-needed
+          EOF
+          cat Application.mk
+
+      - name: Raise -O2 to -O3 in Android.mk (core + bundled FFmpeg)
+        working-directory: libretro/jni
+        run: |
+          sed -i 's/-O2/-O3/g' Android.mk
+          grep -n -- '-O3' Android.mk
+
+      - name: Build core with ndk-build
+        working-directory: libretro/jni
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          "$NDK/ndk-build" -j"$(nproc)" \
+            NDK_PROJECT_PATH=. \
+            APP_BUILD_SCRIPT=Android.mk \
+            NDK_APPLICATION_MK=Application.mk \
+            NDK_OUT=obj NDK_LIBS_OUT=libs
+
+      - name: Strip and verify
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          SO=libretro/jni/libs/armeabi-v7a/libretro.so
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p dist
+          cp "$SO" dist/ppsspp_libretro_android.so
+          "$BIN/llvm-strip" --strip-unneeded dist/ppsspp_libretro_android.so
+          file dist/ppsspp_libretro_android.so
+          "$BIN/llvm-readelf" -A -d dist/ppsspp_libretro_android.so | grep -E "Tag_CPU|Tag_FP|Tag_Advanced_SIMD|NEEDED" || true
+          ls -l dist
+
+      - name: Upload core
+        uses: actions/upload-artifact@v7
+        with:
+          name: ppsspp_libretro_android_armv7_xperia_play
+          path: dist/ppsspp_libretro_android.so
+          if-no-files-found: error
