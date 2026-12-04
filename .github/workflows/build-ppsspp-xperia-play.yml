@@ -45,8 +45,9 @@ jobs:
             -mfpu=neon -mfloat-abi=softfp \
             -fomit-frame-pointer -fno-stack-protector -fno-math-errno \
             -fvectorize -fslp-vectorize \
-            -ffunction-sections -fdata-sections -flto=thin
-          APP_LDFLAGS += -flto=thin -Wl,--gc-sections -Wl,--icf=all -Wl,-O2 -Wl,--as-needed
+            -ffunction-sections -fdata-sections
+          APP_CPPFLAGS += -frtti -fexceptions
+          APP_LDFLAGS += -Wl,--gc-sections -Wl,--icf=all -Wl,-O2 -Wl,--as-needed
           EOF
           cat Application.mk
 
@@ -61,11 +62,23 @@ jobs:
         env:
           NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: |
+          set -o pipefail
           "$NDK/ndk-build" -j"$(nproc)" \
             NDK_PROJECT_PATH=. \
             APP_BUILD_SCRIPT=Android.mk \
             NDK_APPLICATION_MK=Application.mk \
-            NDK_OUT=obj NDK_LIBS_OUT=libs
+            NDK_OUT=obj NDK_LIBS_OUT=libs 2>&1 | tee "$GITHUB_WORKSPACE/build.log" \
+            || { echo "::group::First errors"; \
+                 grep -nE "error:|Error [0-9]|undefined reference|No rule" "$GITHUB_WORKSPACE/build.log" | head -40; \
+                 echo "::endgroup::"; exit 1; }
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Strip and verify
         env:
